@@ -1,0 +1,26 @@
+# Defense-in-depth jika DocumentRoot diarahkan ke root proyek (shared hosting/cPanel)
+# Catatan: Beberapa shared hosting membatasi `Options -MultiViews`; hapus `-MultiViews` bila Apache mengembalikan 500.
+Options -Indexes
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "(^\.|\.(env|sql|log|bak|ini|sh|bat|md|json|lock)$)">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    <FilesMatch "(^\.|\.(env|sql|log|bak|ini|sh|bat|md|json|lock)$)">
+        Order allow,deny
+        Deny from all
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Blokir akses langsung ke direktori internal proyek (izinkan rute PHP /storage/* lewat public/index.php)
+    RewriteRule ^(app|bin|config|core|database|lang|routes|views)(/|$) - [F,L,NC]
+    RewriteRule ^storage/(app|logs|sessions)(/|$) - [F,L,NC]
+    # Arahkan permintaan lain ke folder public/ (aman di root maupun subdirektori)
+    RewriteCond %{ENV:REDIRECT_STATUS} ^$
+    RewriteCond %{REQUEST_URI} !/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

@@ -1,0 +1,14 @@
+User-agent: *
+Disallow: /admin/
+Disallow: /klien/
+Disallow: /kontraktor/
+Disallow: /proyek/
+Disallow: /akun
+Disallow: /api/
+Disallow: /auth/
+Disallow: /notifikasi/
+Disallow: /login
+Disallow: /register
+Disallow: /lupa-sandi
+Disallow: /reset-sandi
+Disallow: /verifikasi-email/
