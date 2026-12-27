@@ -12,3 +12,5 @@ Disallow: /register
 Disallow: /lupa-sandi
 Disallow: /reset-sandi
 Disallow: /verifikasi-email/
+
+Sitemap: https://mytender.web.id/sitemap.xml

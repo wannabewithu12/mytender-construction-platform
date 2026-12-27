@@ -1,92 +1,121 @@
-# MyTender — Platform Pengadaan Konstruksi & Escrow Milestone Gate (Pure PHP Native OOP MVC)
+<p align="center">
+  <img src="public/images/og-mytender.png" alt="MyTender — Platform E-Tender & Escrow Konstruksi" width="720">
+</p>
 
-**MyTender** adalah platform web marketplace jasa konstruksi, lelang tertutup (*sealed-bid Open Tender*), *Direct Booking*, dan sistem pembayaran **Escrow Milestone Gate** yang dibangun menggunakan **100% Pure PHP 8.3+ Native OOP MVC** (tanpa framework Laravel, tanpa `vendor/`, dan tanpa dependensi pihak ketiga) dengan basis data **MySQL 8.4 (PDO)** serta integrasi native cURL ke **Midtrans Snap API**, **Google OAuth 2.0 (PKCE S256)**, dan **Brevo / Resend Email API**.
+# MyTender — Platform E-Tender, Direct Booking & Escrow Konstruksi
+
+**Live Website:** [https://mytender.web.id](https://mytender.web.id)
+
+**MyTender** adalah platform web marketplace jasa konstruksi berbasis **100% Pure PHP 8.3+ Native OOP MVC** (tanpa framework & tanpa dependensi `vendor/`) dan **MySQL 8 / MariaDB** yang mempertemukan **Klien (Pemilik Proyek)** dengan **Kontraktor Terverifikasi** melalui skema **Open Tender (*sealed-bid*)**, **Direct Booking**, serta pengamanan dana **Escrow Milestone Gate**.
 
 ---
 
-## Arsitektur Direktori
+## Ringkasan Fitur Berdasarkan SRS
+
+| Peran / Modul | Fitur Utama |
+|---|---|
+| **Publik** | Bursa Tender aktif, Katalog Kontraktor terverifikasi, Kalkulator Estimasi Biaya Bangun (`ALG-01`), Transparansi Escrow publik, Multi-bahasa (`ID`, `EN`, `JA`, `ZH`), tema Light/Dark |
+| **Klien** | Pengajuan Proyek & Open Tender (Peta Leaflet + *auto-fill* alamat Nominatim), *Aanwijzing*, Komparasi & Penetapan Pemenang Tender (`ALG-05`), *Direct Booking*, TTD Digital SPK, Pembayaran Termin ke Escrow via Midtrans Snap, Review Progres & Persetujuan Milestone, Addendum Dua Arah, BAST, Ulasan & Sengketa |
+| **Kontraktor** | Profil Perusahaan & Verifikasi Legalitas (NIB, SIUJK, SBU, NPWP), Portofolio & Layanan, Pengiriman Penawaran RAB (*Sealed Bid*), Respon & Survei *Direct Booking*, Laporan Progres Lapangan + Foto Bukti, Klaim Termin, Addendum & BAST |
+| **Admin** | Moderasi Publikasi Tender, Verifikasi Legalitas Kontraktor, Pencairan Escrow (`ALG-08` & `ALG-09`: Termin, Addendum, Pelepasan Retensi 5%), Resolusi Sengketa (*Dispute*), Manajemen Pengguna, Audit Trail, dan Pengaturan Kebijakan Platform |
+| **Ruang Proyek (6 Tab)** | 1) Milestone & SPK · 2) Log Progres · 3) Pembayaran & Escrow · 4) Addendum · 5) Project Vault (Arsip Dokumen) · 6) Chat, BAST, Ulasan & Sengketa |
+
+---
+
+## Alur Kerja & Algoritma Inti (SRS)
+
+```text
+1. Pengajuan Proyek / Booking  →  2. Moderasi & Evaluasi RAB  →  3. Kontrak SPK & Deposit Escrow
+   →  4. Laporan Progres & Persetujuan Milestone  →  5. Pencairan Dana, BAST & Pelepasan Retensi
+```
+
+- **`ALG-01` — Estimasi Biaya Konstruksi:** Perhitungan estimasi RAB berdasarkan luas bangunan, jumlah lantai, spesialisasi, wilayah, dan kelas material (`cost_rates`).
+- **`ALG-05` — Penetapan Pemenang Atomik:** Penguncian baris (*row-level lock*) saat menetapkan pemenang tender / menyetujui *Direct Booking* agar bebas *race condition*.
+- **`ALG-06` — Pembentukan Termin & Invoice:** Generasi jadwal termin otomatis dengan penyerapan residu pembulatan pada termin akhir serta penerbitan invoice Termin 1.
+- **`ALG-08` — Perhitungan Pencairan Bersih:** `net_amount = gross_amount - retention_deducted - platform_fee` (default retensi 5% selama 30 hari, fee platform 2,5%).
+- **`ALG-09` & `ALG-10` — Buku Besar Escrow Idempoten:** Pencatatan mutasi kredit/debit Escrow secara atomik dengan penguncian kontrak (`FOR UPDATE`) dan pencegahan *double settlement*.
+
+---
+
+## Integrasi API & Keamanan
+
+- **Midtrans Snap & Status API v2:** Pembayaran termin/addendum ke Escrow + Webhook `POST /api/v1/webhooks/midtrans` dengan verifikasi tanda tangan **SHA-512** (*timing-safe*) dan *auto-hold* kontrak saat *refund*.
+- **Brevo / Resend Email API + OTP Login:** Pengiriman **OTP Login 6 digit** (berlaku 5 menit, berlaku untuk login Email/Sandi maupun Google OAuth), verifikasi email registrasi, reset kata sandi, dan notifikasi transaksi.
+- **Google OAuth 2.0 (PKCE S256):** Login & pendaftaran akun cepat dengan akun Google.
+- **Leaflet + OpenStreetMap + Nominatim:** Pemilihan titik koordinat proyek dengan pengisian otomatis Provinsi, Kabupaten/Kota, dan Alamat Lengkap.
+- **Fonnte WhatsApp API *(Opsional)*:** Notifikasi status tender, pembayaran, dan pencairan ke WhatsApp pengguna.
+- **Keamanan Aplikasi:** PDO Prepared Statements, CSRF protection, Rate Limiter 3-lapis, Content Security Policy (CSP), HSTS, pelacakan & pencabutan sesi perangkat (*fail-closed*), re-encode gambar via GD, serta *Audit Trail*.
+
+---
+
+## Tech Stack & Struktur Proyek
+
+- **Backend:** PHP 8.3+ Native OOP MVC (PSR-4 Autoloader internal, tanpa framework/Composer)
+- **Database:** MySQL 8.0+ / MariaDB 10.11+ (47 tabel + indeks komposit)
+- **Frontend:** Native PHP Templates, Responsive CSS (Light/Dark), Leaflet.js, Midtrans Snap.js
 
 ```text
 mytender/
-├── bin/
-│   ├── dev-router.php        # Router khusus PHP built-in server lokal (CLI-server only)
-│   ├── create-admin.php      # CLI provisioning akun Super-Admin produksi
-│   └── cron.php              # Scheduler pemeliharaan (overdue, reminder, expiry, pruning, log rotation)
-├── config/
-│   └── app.php               # Konfigurasi aplikasi, DB, Midtrans, Google OAuth, Mail, Fonnte
-├── core/
-│   ├── Autoloader.php        # Native PSR-4 spl_autoload_register (Core\ & App\)
-│   ├── Env.php               # Parser .env (prioritas OS env > .env)
-│   ├── Database.php          # Singleton PDO wrapper + nested savepoint transactions
-│   ├── Session.php           # Session aman, CSRF token, flash messages & validation errors
-│   ├── Auth.php              # Autentikasi, global ban/revoke check (fail-closed), idle timeout
-│   ├── RateLimiter.php       # Rate limiter lintas-proses berbasis tabel `cache`
-│   ├── Request.php           # HTTP request, trusted-proxy XFF/HTTPS, array-safe input
-│   ├── Response.php          # HTML (+ AutoTranslate nonce-safe), JSON, CSP, HSTS, no-store
-│   ├── Router.php            # Named routing, wildcard {path:.+}, middleware auth/guest/role
-│   ├── Validator.php         # Validasi server-side (URL, phone_id, strict date, OLE2/OOXML ZIP)
-│   ├── Translator.php        # Kamus multi-bahasa (ID, EN, JA, ZH)
-│   ├── View.php              # Native PHP template engine
-│   └── Helpers.php           # Helper global (rupiah, tgl, status_badge, hash_password, GD re-encode)
-├── app/
-│   ├── Controllers/          # Controller PublicSite, Storage, Auth, Client, Contractor, Admin, ProjectRoom, Api
-│   └── Services/             # Contract, PaymentSettlement, EscrowDisbursement, MidtransSnap, Mail, GoogleAuth, Calculator, Audit, Notification, DeviceDetector, AutoTranslate
-├── routes/
-│   ├── web.php               # Rute publik, /storage/*, autentikasi, verifikasi email, Klien, Kontraktor, Admin, Ruang Proyek
-│   └── api.php               # Webhook Midtrans SHA-512, Health Check, API Wilayah
-├── views/                    # Template antarmuka murni PHP (.php)
-├── public/
-│   ├── index.php             # Front Controller tunggal (+ fatal shutdown handler)
-│   ├── .htaccess             # Rewrite Apache + Options -Indexes + blokir dotfiles
-│   ├── robots.txt            # Pemblokiran crawler pada rute privat/admin/API
-│   ├── css/mytender.css      # Design system Light/Dark responsif
-│   └── images/               # Aset visual hero & ilustrasi
-├── database/
-│   ├── schema.sql            # Skema produksi bersih 47 tabel MySQL + 9 indeks komposit
-│   └── seed_reference.sql    # Data referensi master (wilayah, spesialisasi, tarif nasional, skema, settings)
-├── storage/                  # Project Vault privat, legalitas, unggahan publik, logs harian
-└── run_mytender.bat          # Skrip sekali klik menjalankan server lokal Windows (Laragon)
+├── app/            # Controllers (Public, Auth, Client, Contractor, Admin, ProjectRoom, Api) & Services
+├── bin/            # CLI scripts (dev-router.php, create-admin.php, cron.php)
+├── config/         # Konfigurasi aplikasi, DB, Midtrans, Google OAuth, Mail, Fonnte, Map
+├── core/           # Autoloader, Env, Database, Session, Auth, RateLimiter, Request, Response, Router, Validator, View
+├── database/       # schema.sql, seed_reference.sql, seed_dummy_users.sql
+├── lang/           # Kamus multi-bahasa (id, en, ja, zh)
+├── public/         # Front controller (index.php), CSS, JS, images, favicon, robots.txt, sitemap.xml
+├── routes/         # web.php & api.php
+├── storage/        # Project Vault privat, unggahan publik, sesi, dan log harian
+└── views/          # Template antarmuka PHP Native
 ```
 
 ---
 
-## Cara Menjalankan di Lokal (Windows / Laragon / PHP 8.3+)
+## Akun Dummy (Pengujian / Demo)
 
-1. Pastikan **MySQL 8+** berjalan dan impor skema + referensi bersih:
+Data akun demo tersedia pada [database/seed_dummy_users.sql](database/seed_dummy_users.sql) (seluruh email sudah berstatus *verified* dan profil Kontraktor demo sudah berstatus *verified* dengan rekening bank aktif):
+
+| Role | Nama Akun | Email | Status Profil |
+|---|---|---|---|
+| **Admin** | Admin MyTender | `admin@mytender.web.id` | Aktif (Super Admin) |
+| **Klien** | Budi Santoso (Klien Demo) | `klien@mytender.web.id` | Email Terverifikasi |
+| **Kontraktor** | PT Karya Mandiri Nusantara | `kontraktor@mytender.web.id` | Badan Usaha Terverifikasi (`verified`) |
+
+> **Catatan Pengujian:**
+> - Impor `database/seed_dummy_users.sql` setelah `schema.sql` dan `seed_reference.sql` jika ingin memakai 3 akun dummy di atas.
+> - Karena sistem menerapkan **OTP Login 6 digit via Email**, gunakan email aktif yang dapat menerima inbox saat menguji di server produksi (atau buat akun baru via menu **Daftar** / **Masuk dengan Google**). Pada lingkungan lokal (`APP_ENV=local`, `MAIL_MAILER=log`), kode OTP tercatat otomatis pada `storage/logs/mytender-YYYY-MM-DD.log`.
+> - **Keamanan Produksi:** Nonaktifkan atau ganti kata sandi seluruh akun dummy sebelum aplikasi digunakan secara komersial.
+
+---
+
+## Instalasi Lokal (Windows / Laragon / PHP 8.3+)
+
+1. Buat database dan impor skema serta data referensi:
    ```powershell
    mysql -u root -e "CREATE DATABASE mytender CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
    mysql -u root mytender < database/schema.sql
    mysql -u root mytender < database/seed_reference.sql
+   # Opsional: impor 3 akun dummy
+   mysql -u root mytender < database/seed_dummy_users.sql
+   # Atau buat akun Admin khusus via CLI
    php bin/create-admin.php --email=admin@mytender.local --name="Administrator MyTender" --password="SandiAdminKuat123!"
    ```
-2. Salin `.env.example` menjadi `.env` dan sesuaikan `DB_*`, `APP_URL`, `MIDTRANS_*`, `GOOGLE_*`, dan `MAIL_*`.
-3. Klik ganda `run_mytender.bat`, atau jalankan:
+2. Salin `.env.example` menjadi `.env`, lalu sesuaikan kredensial `DB_*`, `APP_URL`, `MIDTRANS_*`, `BREVO_API_KEY`, dan `GOOGLE_*`.
+3. Jalankan server pengembangan lokal:
    ```powershell
    php -S 127.0.0.1:8000 -t public bin/dev-router.php
    ```
-4. Buka `http://127.0.0.1:8000`.
+4. Akses `http://127.0.0.1:8000`.
 
 ---
 
-## Panduan Deployment Produksi (Linux — Apache / Nginx)
+## Deployment Produksi (cPanel / Apache / Nginx)
 
-1. **Arahkan DocumentRoot ke `public/`** (jangan pernah arahkan ke root proyek).
-2. **Siapkan `.env` Produksi:**
-   - `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://domainanda.id`
-   - Gunakan user MySQL khusus dengan sandi kuat (bukan `root`).
-   - Isi `TRUSTED_PROXIES` sesuai IP reverse proxy / Cloudflare Anda.
-   - Pastikan kunci Midtrans seragam (`MIDTRANS_IS_PRODUCTION=true` + kunci & URL produksi, `MIDTRANS_ALLOW_SIMULATION=false`).
-   - Aktifkan `MAIL_MAILER=api` dan isi `BREVO_API_KEY` atau `RESEND_API_KEY`.
-   - Biarkan `GOOGLE_ALLOW_ADMIN_AUTOPROMOTE=false`; buat admin produksi hanya melalui `php bin/create-admin.php`.
-3. **Aturan Wajib Nginx** (jika memakai Nginx selain Apache `.htaccess`):
-   ```nginx
-   root /var/www/mytender/public;
-   index index.php;
-   location ~ /\.(?!well-known).* { deny all; }
-   location / { try_files $uri $uri/ /index.php?$query_string; }
-   ```
-4. **Daftarkan Cron Pemeliharaan** (`crontab -e`):
+1. Konfigurasikan `.env` produksi (`APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://domain-anda`, kredensial DB, Midtrans, Brevo/Resend, dan Google OAuth).
+2. Arahkan *DocumentRoot* ke `public/` (atau gunakan `.htaccess` root bawaan untuk shared hosting/cPanel).
+3. Daftarkan URL Webhook di Dashboard Midtrans: `https://domain-anda/api/v1/webhooks/midtrans`.
+4. Daftarkan *Authorized Redirect URI* di Google Cloud Console: `https://domain-anda/auth/google/callback`.
+5. Pasang Cron pemeliharaan setiap 15 menit:
    ```cron
-   */15 * * * * /usr/bin/php /var/www/mytender/bin/cron.php >> /var/www/mytender/storage/logs/cron.log 2>&1
+   */15 * * * * /usr/bin/php /path/ke/mytender/bin/cron.php >> /path/ke/mytender/storage/logs/cron.log 2>&1
    ```
-5. **Izin Direktori:** pastikan `storage/` dapat ditulis oleh user web server (`www-data`) dengan izin `0750`.
+6. Verifikasi kesiapan server melalui endpoint `GET /api/v1/health/ready`.
