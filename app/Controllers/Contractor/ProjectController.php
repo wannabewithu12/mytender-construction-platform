@@ -209,7 +209,7 @@ final class ProjectController
         $data = $v->validated();
 
         $now = now_str();
-        $respHours = max(12, (int) platform_setting('booking_response_hours', 72));
+        $respHours = max(12, (int) db()->setting('booking_response_hours', config('mytender.booking_response_hours', 72)));
         $newExpiresAt = date('Y-m-d H:i:s', time() + $respHours * 3600);
         try {
             $db->transaction(function () use ($db, $bookingId, $data, $now, $newExpiresAt): void {

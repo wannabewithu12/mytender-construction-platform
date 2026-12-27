@@ -129,12 +129,10 @@ final class GoogleAuthController
             }
             $user = (array) $db->fetch('SELECT * FROM users WHERE id = ?', [(int) $user['id']]);
 
-            Auth::login($user, false);
             if ($wasPromotedAdmin) {
-                AuditService::record('auth.google_admin_promoted', 'App\\Models\\User', (int) $user['id'], null, ['email' => $user['email']], 'Akun dinaikkan ke peran admin melalui whitelist Google OAuth.');
+                AuditService::record('auth.google_admin_promoted', 'App\\Models\\User', (int) $user['id'], null, ['email' => $user['email']], 'Akun dinaikkan ke peran admin melalui whitelist Google OAuth.', (int) $user['id'], (string) $user['role']);
             }
-            AuditService::record('auth.google_login', 'App\\Models\\User', (int) $user['id'], null, ['email' => $user['email']], 'Login via Google OAuth.');
-            redirect(route('dashboard'), 'success', LoginController::greetingMessage($user));
+            LoginController::startOtpChallenge($user, false, 'google', route('dashboard'));
         }
 
         // Jika email terdaftar pada whitelist Admin Google, langsung buat akun Admin
@@ -160,9 +158,8 @@ final class GoogleAuthController
                 throw $e;
             }
             $adminUser = (array) $db->fetch('SELECT * FROM users WHERE id = ?', [$uid]);
-            Auth::login($adminUser, false);
-            AuditService::record('auth.google_admin_created', 'App\\Models\\User', $uid, null, ['email' => $adminUser['email']], 'Akun admin dibuat melalui whitelist Google OAuth.');
-            redirect(route('admin.dashboard'), 'success', LoginController::greetingMessage($adminUser));
+            AuditService::record('auth.google_admin_created', 'App\\Models\\User', $uid, null, ['email' => $adminUser['email']], 'Akun admin dibuat melalui whitelist Google OAuth.', $uid, 'admin');
+            LoginController::startOtpChallenge($adminUser, false, 'google', route('admin.dashboard'));
         }
 
         // Pengguna baru -> arahkan ke form lengkapi peran (Klien / Kontraktor), kedaluwarsa 15 menit

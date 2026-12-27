@@ -25,7 +25,7 @@ final class Response
             . "style-src 'self' 'unsafe-inline' https://fonts.bunny.net https://unpkg.com https://app.midtrans.com https://app.sandbox.midtrans.com; "
             . "font-src 'self' https://fonts.bunny.net data:; "
             . "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://unpkg.com https://*.midtrans.com; "
-            . "connect-src 'self' https://app.midtrans.com https://app.sandbox.midtrans.com https://api.midtrans.com https://api.sandbox.midtrans.com; "
+            . "connect-src 'self' https://app.midtrans.com https://app.sandbox.midtrans.com https://api.midtrans.com https://api.sandbox.midtrans.com https://nominatim.openstreetmap.org; "
             . "frame-src 'self' https://app.midtrans.com https://app.sandbox.midtrans.com https://api.midtrans.com https://api.sandbox.midtrans.com; "
             . "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
         );

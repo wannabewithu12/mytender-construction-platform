@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controllers\Auth;
 
 use App\Services\AuditService;
+use App\Services\MailService;
 use Core\Auth;
 use Core\RateLimiter;
 use Core\Request;
@@ -13,6 +14,10 @@ use Core\Validator;
 
 final class LoginController
 {
+    private const OTP_TTL_SECONDS = 300;
+    private const OTP_RESEND_COOLDOWN = 60;
+    private const OTP_MAX_ATTEMPTS = 5;
+
     public function create(Request $request): string
     {
         return view('auth.login');
@@ -75,13 +80,7 @@ final class LoginController
         }
 
         RateLimiter::clear($ipEmailKey);
-        Auth::login($user, $remember);
 
-        AuditService::record('auth.login', 'App\\Models\\User', (int) $user['id'], null, [
-            'method' => 'password',
-        ], 'Pengguna login ke sistem.');
-
-        $greeting = self::greetingMessage($user);
         $intended = (string) Session::get('url_intended', '');
         Session::forget('url_intended');
         $isSafeIntended = $intended !== ''
@@ -90,7 +89,190 @@ final class LoginController
             && !str_starts_with($intended, '/\\');
         $target = $isSafeIntended ? $intended : route('dashboard');
 
-        redirect($target, 'success', $greeting);
+        self::startOtpChallenge($user, $remember, 'password', $target);
+    }
+
+    /**
+     * Memulai verifikasi OTP 6 digit ke email pengguna (berlaku untuk login Email/Sandi & Google OAuth).
+     *
+     * @param array<string, mixed> $user
+     */
+    public static function startOtpChallenge(
+        array $user,
+        bool $remember = false,
+        string $method = 'password',
+        ?string $targetUrl = null
+    ): never {
+        $email = strtolower(trim((string) ($user['email'] ?? '')));
+        $name = (string) ($user['name'] ?? 'Pengguna MyTender');
+        $uid = (int) ($user['id'] ?? 0);
+
+        if ($uid <= 0 || $email === '') {
+            redirect(route('login'), 'error', 'Data akun tidak valid untuk verifikasi OTP.');
+        }
+
+        $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $nonce = bin2hex(random_bytes(16));
+        $nowTs = time();
+
+        $res = self::sendOtpEmail($email, $name, $otp, $method);
+        if (!$res['ok']) {
+            log_app('error', "[LoginOTP] Gagal mengirim OTP ke {$email}: " . ($res['error'] ?? 'unknown'));
+            redirect(route('login'), 'error', 'Gagal mengirim kode OTP ke email Anda. Pastikan layanan email aktif lalu coba kembali.');
+        }
+
+        if (strtolower((string) config('app.env', 'production')) === 'local') {
+            log_app('info', "[LoginOTP][LOCAL] Email={$email} | OTP={$otp}");
+        }
+
+        Session::put('login_otp_pending', [
+            'user_id'      => $uid,
+            'email'        => $email,
+            'name'         => $name,
+            'remember'     => $remember,
+            'method'       => $method,
+            'target_url'   => $targetUrl ?: route('dashboard'),
+            'nonce'        => $nonce,
+            'otp_hash'     => hash('sha256', $otp . '|' . $nonce),
+            'attempts'     => 0,
+            'expires_at'   => $nowTs + self::OTP_TTL_SECONDS,
+            'last_sent_at' => $nowTs,
+        ]);
+
+        redirect(
+            route('login.otp'),
+            'info',
+            'Kode OTP 6 digit telah dikirim ke ' . self::maskEmail($email) . '. Berlaku selama 5 menit.'
+        );
+    }
+
+    public function showOtpForm(Request $request): string
+    {
+        $pending = Session::get('login_otp_pending');
+        if (!is_array($pending) || empty($pending['user_id'])) {
+            redirect(route('login'), 'warning', 'Sesi verifikasi OTP tidak ditemukan. Silakan masuk kembali.');
+        }
+
+        $remainingSec = max(0, (int) ($pending['expires_at'] ?? 0) - time());
+        $resendWaitSec = max(0, self::OTP_RESEND_COOLDOWN - (time() - (int) ($pending['last_sent_at'] ?? 0)));
+        $maskedEmail = self::maskEmail((string) ($pending['email'] ?? ''));
+        $methodLabel = ((string) ($pending['method'] ?? 'password')) === 'google' ? 'Google OAuth' : 'Email & Sandi';
+
+        return view('auth.otp', compact('maskedEmail', 'remainingSec', 'resendWaitSec', 'methodLabel'));
+    }
+
+    public function verifyOtp(Request $request): never
+    {
+        $pending = Session::get('login_otp_pending');
+        if (!is_array($pending) || empty($pending['user_id'])) {
+            redirect(route('login'), 'warning', 'Sesi verifikasi OTP sudah berakhir. Silakan login kembali.');
+        }
+
+        if (time() > (int) ($pending['expires_at'] ?? 0)) {
+            Session::forget('login_otp_pending');
+            redirect(route('login'), 'error', 'Kode OTP telah kedaluwarsa (lebih dari 5 menit). Silakan login ulang.');
+        }
+
+        $uid = (int) $pending['user_id'];
+        $verifyBucket = RateLimiter::bucketKey('login_otp_verify', $request->ip() . '|' . $uid);
+        if (!RateLimiter::allow($verifyBucket, 10, 300)) {
+            Session::forget('login_otp_pending');
+            redirect(route('login'), 'error', 'Terlalu banyak percobaan OTP. Silakan tunggu beberapa menit lalu login ulang.');
+        }
+
+        $code = preg_replace('/\D+/', '', $request->string('otp', '')) ?? '';
+        if (strlen($code) !== 6) {
+            Session::flashErrors(['otp' => 'Masukkan 6 digit kode OTP angka dari email Anda.']);
+            back('error', 'Masukkan 6 digit kode OTP angka dari email Anda.');
+        }
+
+        $expectedHash = (string) ($pending['otp_hash'] ?? '');
+        $nonce = (string) ($pending['nonce'] ?? '');
+        $actualHash = hash('sha256', $code . '|' . $nonce);
+
+        if ($expectedHash === '' || !hash_equals($expectedHash, $actualHash)) {
+            $attempts = ((int) ($pending['attempts'] ?? 0)) + 1;
+            if ($attempts >= self::OTP_MAX_ATTEMPTS) {
+                Session::forget('login_otp_pending');
+                redirect(route('login'), 'error', 'Kode OTP salah terlalu banyak kali. Silakan login kembali untuk meminta kode baru.');
+            }
+            $pending['attempts'] = $attempts;
+            Session::put('login_otp_pending', $pending);
+            $sisa = self::OTP_MAX_ATTEMPTS - $attempts;
+            Session::flashErrors(['otp' => "Kode OTP tidak sesuai. Sisa percobaan: {$sisa} kali."]);
+            back('error', "Kode OTP tidak sesuai. Sisa percobaan: {$sisa} kali.");
+        }
+
+        $user = db()->fetch('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1', [$uid]);
+        Session::forget('login_otp_pending');
+
+        if (!$user || empty($user['is_active']) || !empty($user['banned_at'])) {
+            $msg = $user ? Auth::banMessage($user) : 'Akun tidak ditemukan atau sudah tidak aktif.';
+            redirect(route('login'), 'error', $msg);
+        }
+
+        $remember = !empty($pending['remember']);
+        $method = (string) ($pending['method'] ?? 'password');
+        $target = (string) ($pending['target_url'] ?? route('dashboard'));
+
+        Auth::login($user, $remember);
+
+        $auditEvent = $method === 'google' ? 'auth.google_login' : 'auth.login';
+        $auditNote = $method === 'google'
+            ? 'Login via Google OAuth terverifikasi OTP email.'
+            : 'Pengguna login ke sistem terverifikasi OTP email.';
+        AuditService::record($auditEvent, 'App\\Models\\User', (int) $user['id'], null, [
+            'method'       => $method,
+            'otp_verified' => true,
+        ], $auditNote);
+
+        redirect($target, 'success', self::greetingMessage($user));
+    }
+
+    public function resendOtp(Request $request): never
+    {
+        $pending = Session::get('login_otp_pending');
+        if (!is_array($pending) || empty($pending['user_id'])) {
+            redirect(route('login'), 'warning', 'Sesi verifikasi OTP tidak ditemukan. Silakan login kembali.');
+        }
+
+        $nowTs = time();
+        $elapsed = $nowTs - (int) ($pending['last_sent_at'] ?? 0);
+        if ($elapsed < self::OTP_RESEND_COOLDOWN) {
+            $wait = self::OTP_RESEND_COOLDOWN - $elapsed;
+            back('warning', "Tunggu {$wait} detik sebelum meminta kode OTP baru.");
+        }
+
+        $uid = (int) $pending['user_id'];
+        $resendBucket = RateLimiter::bucketKey('login_otp_resend', (string) $uid);
+        if (!RateLimiter::allow($resendBucket, 3, 600)) {
+            back('error', 'Terlalu banyak permintaan kirim ulang OTP. Silakan coba lagi dalam beberapa menit.');
+        }
+
+        $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $nonce = bin2hex(random_bytes(16));
+        $email = (string) $pending['email'];
+        $name = (string) ($pending['name'] ?? 'Pengguna MyTender');
+        $method = (string) ($pending['method'] ?? 'password');
+
+        $res = self::sendOtpEmail($email, $name, $otp, $method);
+        if (!$res['ok']) {
+            log_app('error', "[LoginOTP] Gagal kirim ulang OTP ke {$email}: " . ($res['error'] ?? 'unknown'));
+            back('error', 'Gagal mengirim ulang kode OTP. Silakan coba beberapa saat lagi.');
+        }
+
+        if (strtolower((string) config('app.env', 'production')) === 'local') {
+            log_app('info', "[LoginOTP][LOCAL] Resend Email={$email} | OTP={$otp}");
+        }
+
+        $pending['nonce'] = $nonce;
+        $pending['otp_hash'] = hash('sha256', $otp . '|' . $nonce);
+        $pending['attempts'] = 0;
+        $pending['expires_at'] = $nowTs + self::OTP_TTL_SECONDS;
+        $pending['last_sent_at'] = $nowTs;
+        Session::put('login_otp_pending', $pending);
+
+        redirect(route('login.otp'), 'success', 'Kode OTP baru telah dikirim ke ' . self::maskEmail($email) . '.');
     }
 
     public function destroy(Request $request): never
@@ -119,5 +301,44 @@ final class LoginController
             'contractor' => "Selamat datang di Dashboard Kontraktor MyTender{$suffix}",
             default      => "Selamat datang di MyTender{$suffix}",
         };
+    }
+
+    /**
+     * @return array{ok: bool, provider: string, message_id: ?string, error: ?string}
+     */
+    private static function sendOtpEmail(string $email, string $name, string $otp, string $method): array
+    {
+        $safeName = htmlspecialchars($name, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $methodText = $method === 'google' ? 'Google OAuth' : 'Email & Kata Sandi';
+        $bodyHtml = "<p>Halo <strong>{$safeName}</strong>,</p>"
+            . "<p>Kami menerima permintaan login ke akun MyTender Anda melalui <strong>{$methodText}</strong>. Masukkan kode OTP 6 digit berikut untuk melanjutkan:</p>"
+            . '<div style="margin:20px 0;padding:16px 20px;background:#f8fafc;border:1px dashed #2563eb;border-radius:10px;text-align:center;">'
+            . '<span style="font-family:Consolas,Monaco,monospace;font-size:30px;font-weight:800;letter-spacing:8px;color:#0f172a;">' . $otp . '</span>'
+            . '</div>'
+            . '<p style="font-size:13px;color:#475569;">Kode ini berlaku selama <strong>5 menit</strong> dan hanya dapat digunakan satu kali.</p>';
+
+        $html = MailService::renderTemplate(
+            'Kode OTP Verifikasi Login',
+            $bodyHtml,
+            null,
+            null,
+            'Demi keamanan akun, jangan bagikan kode OTP ini kepada siapa pun termasuk pihak yang mengatasnamakan MyTender. Abaikan email ini jika Anda tidak merasa melakukan login.'
+        );
+        $text = "Halo {$name},\n\nKode OTP login MyTender Anda ({$methodText}): {$otp}\nBerlaku selama 5 menit. Jangan bagikan kode ini kepada siapa pun.\n";
+
+        return (new MailService())->send($email, $name, "Kode OTP Login MyTender: {$otp}", $html, $text);
+    }
+
+    private static function maskEmail(string $email): string
+    {
+        if (!str_contains($email, '@')) {
+            return $email;
+        }
+        [$local, $domain] = explode('@', $email, 2);
+        $len = strlen($local);
+        if ($len <= 2) {
+            return substr($local, 0, 1) . '***@' . $domain;
+        }
+        return substr($local, 0, 2) . str_repeat('*', max(2, min(6, $len - 2))) . substr($local, -1) . '@' . $domain;
     }
 }

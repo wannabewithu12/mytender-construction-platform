@@ -58,6 +58,9 @@ $router->post('/locale', [LocaleController::class, 'update'], 'locale.update');
 $router->group(['middleware' => ['guest']], static function (Router $r): void {
     $r->get('/login', [LoginController::class, 'create'], 'login');
     $r->post('/login', [LoginController::class, 'store'], 'login.store');
+    $r->get('/login/otp', [LoginController::class, 'showOtpForm'], 'login.otp');
+    $r->post('/login/otp', [LoginController::class, 'verifyOtp'], 'login.otp.verify');
+    $r->post('/login/otp/kirim-ulang', [LoginController::class, 'resendOtp'], 'login.otp.resend');
 
     $r->get('/register', [RegisterController::class, 'create'], 'register');
     $r->post('/register', [RegisterController::class, 'store'], 'register.store');
