@@ -17,6 +17,11 @@ final class LoginController
     private const OTP_TTL_SECONDS = 300;
     private const OTP_RESEND_COOLDOWN = 60;
     private const OTP_MAX_ATTEMPTS = 5;
+    private const DEFAULT_OTP_EXEMPT_EMAILS = [
+        'admin@mytender.web.id',
+        'klien@mytender.web.id',
+        'kontraktor@mytender.web.id',
+    ];
 
     public function create(Request $request): string
     {
@@ -109,6 +114,18 @@ final class LoginController
 
         if ($uid <= 0 || $email === '') {
             redirect(route('login'), 'error', 'Data akun tidak valid untuk verifikasi OTP.');
+        }
+
+        // Pengecualian OTP untuk akun dummy/demo agar penguji dapat masuk langsung tanpa akses inbox
+        if (self::isOtpExemptEmail($email)) {
+            $target = $targetUrl ?: route('dashboard');
+            Auth::login($user, $remember);
+            $auditEvent = $method === 'google' ? 'auth.google_login' : 'auth.login';
+            AuditService::record($auditEvent, 'App\\Models\\User', $uid, null, [
+                'method'     => $method,
+                'otp_exempt' => true,
+            ], 'Login akun demo/dummy (pengecualian OTP).');
+            redirect($target, 'success', self::greetingMessage($user));
         }
 
         $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -327,6 +344,20 @@ final class LoginController
         $text = "Halo {$name},\n\nKode OTP login MyTender Anda ({$methodText}): {$otp}\nBerlaku selama 5 menit. Jangan bagikan kode ini kepada siapa pun.\n";
 
         return (new MailService())->send($email, $name, "Kode OTP Login MyTender: {$otp}", $html, $text);
+    }
+
+    private static function isOtpExemptEmail(string $email): bool
+    {
+        $normalized = strtolower(trim($email));
+        $custom = trim((string) env_val('LOGIN_OTP_EXEMPT_EMAILS', ''));
+        $list = $custom !== ''
+            ? array_values(array_filter(array_map(
+                static fn (string $item): string => strtolower(trim($item)),
+                explode(',', $custom)
+            )))
+            : self::DEFAULT_OTP_EXEMPT_EMAILS;
+
+        return in_array($normalized, $list, true);
     }
 
     private static function maskEmail(string $email): string

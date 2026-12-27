@@ -82,8 +82,8 @@ Data akun demo tersedia pada [database/seed_dummy_users.sql](database/seed_dummy
 
 > **Catatan Pengujian:**
 > - Impor `database/seed_dummy_users.sql` setelah `schema.sql` dan `seed_reference.sql` jika ingin memakai 3 akun dummy di atas.
-> - Karena sistem menerapkan **OTP Login 6 digit via Email**, gunakan email aktif yang dapat menerima inbox saat menguji di server produksi (atau buat akun baru via menu **Daftar** / **Masuk dengan Google**). Pada lingkungan lokal (`APP_ENV=local`, `MAIL_MAILER=log`), kode OTP tercatat otomatis pada `storage/logs/mytender-YYYY-MM-DD.log`.
-> - **Keamanan Produksi:** Nonaktifkan atau ganti kata sandi seluruh akun dummy sebelum aplikasi digunakan secara komersial.
+> - Ketiga akun dummy (`admin@mytender.web.id`, `klien@mytender.web.id`, `kontraktor@mytender.web.id`) mendapat **pengecualian OTP login** agar dapat langsung digunakan untuk pengujian/demo. Seluruh akun non-dummy (termasuk login Google OAuth dan pendaftaran baru) tetap wajib verifikasi **OTP 6 digit via Email**.
+> - **Keamanan Produksi:** Nonaktifkan, hapus, atau atur `LOGIN_OTP_EXEMPT_EMAILS` pada `.env` serta ganti kata sandi seluruh akun dummy sebelum aplikasi digunakan secara komersial.
 
 ---
 
